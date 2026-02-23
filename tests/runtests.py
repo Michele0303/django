@@ -27,6 +27,7 @@ else:
     from django.test import TestCase, TransactionTestCase
     from django.test.runner import get_max_test_processes, parallel_type
     from django.test.selenium import SeleniumTestCase, SeleniumTestCaseBase
+    from django.test.playwright import PlaywrightTestCase, PlaywrightTestCaseBase
     from django.test.utils import NullTimeKeeper, TimeKeeper, get_runner
     from django.utils.deprecation import RemovedInDjango70Warning
     from django.utils.functional import classproperty
@@ -340,6 +341,29 @@ class ActionSelenium(argparse.Action):
         setattr(namespace, self.dest, browsers)
 
 
+class ActionPlaywright(argparse.Action):
+    """
+    Validate the comma-separated list of requested browsers for Playwright.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        try:
+            import playwright  # NOQA
+        except ImportError as e:
+            raise ImproperlyConfigured(f"Error loading playwright module: {e}")
+        
+        from django.test.playwright import PlaywrightTestCaseBase
+        
+        browsers = values.split(",")
+        supported_browsers = PlaywrightTestCaseBase.get_supported_browsers()
+        for browser in browsers:
+            if browser not in supported_browsers:
+                raise argparse.ArgumentError(
+                    self, f"Playwright browser specification '{browser}' is not valid."
+                )
+        setattr(namespace, self.dest, browsers)
+
+
 def django_tests(
     verbosity,
     interactive,
@@ -595,6 +619,12 @@ if __name__ == "__main__":
         help="A comma-separated list of browsers to run the Selenium tests against.",
     )
     parser.add_argument(
+        "--playwright",
+        action=ActionPlaywright,
+        metavar="BROWSERS",
+        help="A comma-separated list of browsers to run the Playwright tests against.",
+    )
+    parser.add_argument(
         "--screenshots",
         action="store_true",
         help="Take screenshots during selenium tests to capture the user interface.",
@@ -699,8 +729,8 @@ if __name__ == "__main__":
         )
     if using_selenium_hub and not options.external_host:
         parser.error("--selenium-hub and --external-host must be used together.")
-    if options.screenshots and not options.selenium:
-        parser.error("--screenshots require --selenium to be used.")
+    if options.screenshots and not (options.selenium or options.playwright):
+        parser.error("--screenshots require --selenium or --playwright to be used.")
     if options.screenshots and options.tags:
         parser.error("--screenshots and --tag are mutually exclusive.")
 
@@ -759,6 +789,25 @@ if __name__ == "__main__":
         if options.screenshots:
             options.tags = ["screenshot"]
             SeleniumTestCase.screenshots = options.screenshots
+
+    if options.playwright:
+        if (
+            multiprocessing.get_start_method() in {"spawn", "forkserver"}
+            and options.parallel != 1
+        ):
+            parser.error(
+                "You cannot use --playwright with parallel tests on this system. "
+                "Pass --parallel=1 to use --playwright."
+            )
+        if not options.tags:
+            options.tags = ["playwright"]
+        elif "playwright" not in options.tags:
+            options.tags.append("playwright")
+        PlaywrightTestCaseBase.headless = options.headless
+        PlaywrightTestCaseBase.browsers = options.playwright
+        if options.screenshots:
+            options.tags = ["screenshot"]
+            PlaywrightTestCase.screenshots = options.screenshots
 
     if options.bisect:
         bisect_tests(
